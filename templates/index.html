@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GitHub Mirror</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0d1117; color: #c9d1d9; min-height: 100vh; }
+.container { max-width: 720px; margin: 0 auto; padding: 40px 20px; }
+h1 { font-size: 24px; margin-bottom: 8px; }
+.subtitle { color: #8b949e; margin-bottom: 32px; }
+.card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 24px; margin-bottom: 24px; }
+.input-group { display: flex; gap: 12px; margin-bottom: 16px; }
+input[type="text"] { flex: 1; padding: 10px 14px; background: #0d1117; border: 1px solid #30363d; border-radius: 6px; color: #c9d1d9; font-size: 14px; outline: none; }
+input[type="text"]:focus { border-color: #58a6ff; }
+button { padding: 10px 20px; background: #238636; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; font-weight: 500; }
+button:hover { background: #2ea043; }
+button:disabled { background: #30363d; cursor: not-allowed; }
+.error { color: #f85149; font-size: 13px; margin-top: 8px; min-height: 20px; }
+.status { font-size: 13px; color: #8b949e; margin-top: 8px; }
+table { width: 100%; border-collapse: collapse; margin-top: 24px; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #21262d; font-size: 13px; }
+th { color: #8b949e; font-weight: 500; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 12px; }
+.badge-queued { background: #30363d; color: #8b949e; }
+.badge-cloning { background: #1f6feb33; color: #58a6ff; }
+.badge-zipping { background: #1f6feb33; color: #58a6ff; }
+.badge-ready { background: #23863633; color: #3fb950; }
+.badge-error { background: #f8514933; color: #f85149; }
+a.download { color: #58a6ff; text-decoration: none; }
+a.download:hover { text-decoration: underline; }
+.logout { float: right; color: #8b949e; text-decoration: none; font-size: 13px; }
+.logout:hover { color: #c9d1d9; }
+.empty { color: #484f58; text-align: center; padding: 40px; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+.loading { animation: pulse 1.5s infinite; }
+</style>
+</head>
+<body>
+<div class="container">
+  <a href="/logout" class="logout">Logout</a>
+  <h1>📦 GitHub Mirror</h1>
+  <p class="subtitle">Input a GitHub repo URL, clone and download as zip.</p>
+
+  <div class="card">
+    <div class="input-group">
+      <input type="text" id="url" placeholder="https://github.com/user/repo" />
+      <button id="cloneBtn" onclick="startClone()">Clone & Download</button>
+    </div>
+    <div id="error" class="error"></div>
+    <div id="status" class="status"></div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-bottom: 12px;">📋 Task History</h3>
+    <div id="taskList"></div>
+  </div>
+</div>
+
+<script>
+let polling = null;
+
+async function startClone() {
+  const url = document.getElementById('url').value.trim();
+  const errEl = document.getElementById('error');
+  const statusEl = document.getElementById('status');
+
+  if (!url) { errEl.textContent = 'Please enter a URL'; return; }
+  errEl.textContent = '';
+
+  try {
+    const res = await fetch('/api/clone', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url })
+    });
+    const data = await res.json();
+    if (!res.ok) { errEl.textContent = data.error; return; }
+
+    document.getElementById('cloneBtn').disabled = true;
+    statusEl.textContent = 'Task started...';
+    statusEl.className = 'status loading';
+
+    pollTask(data.task_id);
+  } catch (e) {
+    errEl.textContent = 'Network error';
+  }
+}
+
+function pollTask(taskId) {
+  if (polling) clearInterval(polling);
+
+  polling = setInterval(async () => {
+    try {
+      const res = await fetch(`/api/tasks/${taskId}`);
+      const task = await res.json();
+      updateStatus(task);
+
+      if (task.status === 'ready' || task.status === 'error') {
+        clearInterval(polling);
+        document.getElementById('cloneBtn').disabled = false;
+        loadTasks();
+      }
+    } catch (e) {}
+  }, 3000);
+}
+
+function updateStatus(task) {
+  const statusEl = document.getElementById('status');
+  const errEl = document.getElementById('error');
+
+  if (task.status === 'cloning') {
+    statusEl.textContent = '⏳ Cloning repository...';
+    statusEl.className = 'status loading';
+  } else if (task.status === 'zipping') {
+    statusEl.textContent = `📦 Zipping (${task.size_mb || '?'} MB)...`;
+    statusEl.className = 'status loading';
+  } else if (task.status === 'ready') {
+    statusEl.innerHTML = `✅ Ready! <a href="/download/${task.id}" class="download">Download ${task.repo_name}.zip</a> (${task.zip_size_mb} MB)`;
+    statusEl.className = 'status';
+  } else if (task.status === 'error') {
+    errEl.textContent = task.error;
+    statusEl.textContent = '';
+    statusEl.className = 'status';
+  }
+}
+
+async function loadTasks() {
+  try {
+    const res = await fetch('/api/tasks');
+    const tasks = await res.json();
+    const list = document.getElementById('taskList');
+
+    if (tasks.length === 0) {
+      list.innerHTML = '<div class="empty">No tasks yet</div>';
+      return;
+    }
+
+    let html = '<table><tr><th>Repo</th><th>Status</th><th>Size</th><th>Time</th><th></th></tr>';
+    for (const t of tasks.slice(0, 20)) {
+      const badgeClass = `badge-${t.status}`;
+      const time = t.created_at ? new Date(t.created_at).toLocaleString('zh-CN') : '';
+      const size = t.size_mb ? `${t.size_mb} MB` : '-';
+      const dl = t.status === 'ready'
+        ? `<a href="/download/${t.id}" class="download">⬇ Download</a>`
+        : t.status === 'error' ? `<span style="color:#f85149;font-size:12px">${t.error.substring(0, 40)}</span>` : '';
+      html += `<tr>
+        <td>${t.repo_name}</td>
+        <td><span class="badge ${badgeClass}">${t.status}</span></td>
+        <td>${size}</td>
+        <td style="color:#8b949e">${time}</td>
+        <td>${dl}</td>
+      </tr>`;
+    }
+    html += '</table>';
+    list.innerHTML = html;
+  } catch (e) {}
+}
+
+loadTasks();
+setInterval(loadTasks, 30000);
+</script>
+</body>
+</html>
